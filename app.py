@@ -112,33 +112,69 @@ def build_prompt(name):
     numbers = rng.sample(range(2, 16), 6)
     order = rng.sample(["linear", "quadratic", "square root", "rational", "product"], 5)
     topics = "; ".join(block["topic"] for block in SYLLABUS)
-    prompt = f"""Write practice material for a beginner multivariable calculus class.
+    prompt = rf"""Write practice material for a beginner multivariable calculus class.
 Topics covered so far (use ONLY these): {topics}.
 Keep everything simple: small integers, one or two steps, no epsilon-delta,
 no derivatives, no integrals, no polar coordinates.
 To make this set unique, build functions from these numbers: {numbers},
 and prefer these function types in this order: {", ".join(order)}.
 
-Output Markdown in exactly this layout. Write all mathematics in LaTeX between $ signs.
-Check every answer carefully.
+Formatting rules (very important):
+- Write EVERY mathematical expression in LaTeX. Use $...$ inside a sentence.
+- Put each main function or limit on its own line, with a blank line before
+  and after, written as $$...$$.
+- Never use \( \), \[ \], code blocks, backticks, tables or plain-text maths
+  such as x^2 or sqrt(x).
+- Leave a blank line between steps.
+
+Solve every example step by step in very easy English, one small idea per step.
+Say why each step is done and check every calculation.
+
+Use exactly this layout:
 
 ### Example 1: <topic>
-<question and short worked solution>
-(exactly 6 examples, covering the topics)
+**Question:** <question>
+
+**Step 1:** <explanation and formula>
+
+**Step 2:** <explanation and formula>
+
+**Step 3:** <explanation and formula>
+
+**Final answer:** <answer>
+
+(exactly 6 examples, covering the topics, each with 2 to 4 steps)
 
 ===PROBLEMS===
 ### Problem 1
-<question only>
-(exactly 10 problems, at least 4 of them on limits)
+<one clear instruction, for example: Find the limit.>
+
+$$<the function or limit>$$
+
+(exactly 10 problems, at least 4 of them on limits, no solutions)
 
 ===ANSWERS===
-1. <short answer>
-(10 answers)"""
+1. <short answer in LaTeX>
+(10 answers, one per line)"""
     return prompt, seed % 1_000_000
+
+
+def fix_math(text):
+    """Turn every formula style the AI may use into one Streamlit can display."""
+    # remove code fences and backticks, which show formulas as plain code
+    text = re.sub(r"```[a-zA-Z]*", "", text).replace("`", "")
+    # \[ ... \]  becomes a centred formula on its own line
+    text = re.sub(r"(?<!\\)\\\[(.+?)\\\]",
+                  lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n", text, flags=re.S)
+    # \( ... \)  becomes an inline formula
+    text = re.sub(r"\\\((.+?)\\\)",
+                  lambda m: f"${m.group(1).strip()}$", text, flags=re.S)
+    return text
 
 
 def split_sections(text):
     """Return (examples, problems, answers), or None if the reply is incomplete."""
+    text = fix_math(text)
     parts = re.split(r"===\s*(?:PROBLEMS|ANSWERS)\s*===", text)
     if len(parts) != 3:
         return None
@@ -164,7 +200,7 @@ def get_practice_set(name):
         messages=[{"role": "user", "content": prompt}],
         temperature=0.7,
         seed=seed,
-        max_completion_tokens=5000,
+        max_completion_tokens=6000,
         reasoning_effort="low",
     )
     text = reply.choices[0].message.content or ""

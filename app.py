@@ -27,6 +27,7 @@ h1,h2,h3 {font-family:'Bricolage Grotesque',sans-serif; color:#1F2A63;}
 .stButton button, .stFormSubmitButton button {background:#0F766E; color:#fff; border:0; border-radius:10px; font-weight:600;}
 .stButton button:hover, .stFormSubmitButton button:hover {background:#115E59; color:#fff;}
 [data-testid="stExpander"] {background:#fff; border-radius:12px;}
+.katex-display {overflow-x:auto; overflow-y:hidden; padding:6px 0;}
 </style>
 <div class="hero"><h1>Multivariable Calculus</h1>
 <p>Simple definitions, solved examples and practice for batch 2K26</p></div>
@@ -94,25 +95,30 @@ def make_questions(seed):
     return bank[:10], bank[10:]
 
 
+def latex(e):
+    return sp.latex(e, ln_notation=True, inv_trig_style="full")
+
+
 def tex(e):
-    return sp.latex(sp.simplify(e))
+    return latex(sp.simplify(e))
 
 
 def solve_first(f, rule):
     for v, other in ((x, y), (y, x)):
-        st.markdown(f"Differentiate with respect to ${v}$, keeping ${other}$ constant (use the {rule}).")
-        st.latex(rf"f_{v}=\frac{{\partial}}{{\partial {v}}}\left({sp.latex(f)}\right)={tex(sp.diff(f, v))}")
+        st.markdown(f"**Differentiate with respect to ${v}$**, keeping ${other}$ constant (use the {rule}).")
+        st.latex(rf"\frac{{\partial f}}{{\partial {v}}} = \frac{{\partial}}{{\partial {v}}}\left[{latex(f)}\right]")
+        st.latex(rf"\boxed{{f_{v} = {tex(sp.diff(f, v))}}}")
 
 
 def solve_second(f, rule):
     fx, fy = sp.diff(f, x), sp.diff(f, y)
-    st.markdown(f"**Step 1:** first derivatives (use the {rule}).")
-    st.latex(rf"f_x={tex(fx)}")
-    st.latex(rf"f_y={tex(fy)}")
-    st.markdown("**Step 2:** differentiate these again.")
-    for name, d in (("xx", sp.diff(fx, x)), ("yy", sp.diff(fy, y)),
-                    ("xy", sp.diff(fx, y)), ("yx", sp.diff(fy, x))):
-        st.latex(rf"f_{{{name}}}={tex(d)}")
+    st.markdown(f"**Step 1: first derivatives** (use the {rule}).")
+    st.latex(rf"\frac{{\partial f}}{{\partial x}} = {tex(fx)}")
+    st.latex(rf"\frac{{\partial f}}{{\partial y}} = {tex(fy)}")
+    st.markdown("**Step 2: differentiate again.**")
+    for top, d in (("x^2", sp.diff(fx, x)), ("y^2", sp.diff(fy, y)),
+                   (r"y\,\partial x", sp.diff(fx, y)), (r"x\,\partial y", sp.diff(fy, x))):
+        st.latex(rf"\frac{{\partial^2 f}}{{\partial {top}}} = {tex(d)}")
     st.success("Check: the two mixed derivatives are equal.")
 
 
@@ -125,13 +131,23 @@ def get_key():
 
 
 def ask_groq(topic, roll):
-    prompt = (f"Topic: {topic} (multivariable calculus, undergraduate). Give 5 simple solved examples "
-              f"with every step explained in easy English, then 10 simple practice problems without answers. "
-              f"Make the numbers and functions unique to student {roll}. Use $...$ for all mathematics.")
+    prompt = (
+        f"Topic: {topic} (undergraduate calculus). Stay strictly inside this topic and do not add other topics. "
+        "Write 5 simple solved examples, then a line containing only ===PRACTICE===, then 10 simple practice "
+        f"problems without answers. Make the functions and numbers unique to student {roll}.\n"
+        "Format: start each example with '### Example n'. Put each step in its own short paragraph. "
+        "Write ALL mathematics in LaTeX, using $...$ inside a sentence and $$...$$ on a separate line for "
+        "calculations. Never use \\( \\) or \\[ \\], code blocks, tables or plain-text maths such as x^2.")
     res = Groq(api_key=get_key()).chat.completions.create(
         model=MODEL, messages=[{"role": "user", "content": prompt}],
         reasoning_effort="low", max_completion_tokens=6000)
-    return res.choices[0].message.content
+    return fix_math(res.choices[0].message.content)
+
+
+def fix_math(text):
+    """Change LaTeX brackets into the dollar signs that Streamlit can display."""
+    text = re.sub(r"\\\[(.*?)\\\]", lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n", text, flags=re.S)
+    return re.sub(r"\\\((.*?)\\\)", lambda m: f"${m.group(1).strip()}$", text, flags=re.S)
 
 
 # ---------- Login ----------
@@ -171,13 +187,13 @@ if topic in ("Partial differentiation", "Higher order partial differentiation"):
     with solved:
         for i, (f, rule) in enumerate(worked, 1):
             with st.expander(f"Example {i}", expanded=i == 1):
-                st.latex(rf"f(x,y)={sp.latex(f)}")
+                st.latex(rf"f(x,y) = {latex(f)}")
                 solver(f, rule)
     with practice:
         st.write("Find $f_x$ and $f_y$." if first else "Find $f_{xx}$, $f_{yy}$, $f_{xy}$ and $f_{yx}$.")
         for i, (f, rule) in enumerate(tasks, 1):
             st.markdown(f"**Question {i}**")
-            st.latex(rf"f(x,y)={sp.latex(f)}")
+            st.latex(rf"f(x,y) = {latex(f)}")
             with st.expander("Check your answer"):
                 solver(f, rule)
 else:
@@ -193,7 +209,10 @@ else:
                 except Exception as err:
                     st.error(f"Could not reach Groq. Please try again. Details: {err}")
         if key in st.session_state:
-            st.markdown(st.session_state[key])
+            st.markdown(st.session_state[key].partition("===PRACTICE===")[0])
             st.caption("These are AI generated. Confirm doubtful steps with your teacher.")
     with practice:
-        st.write("Your 10 practice problems appear below the examples in the Solved examples tab.")
+        if key in st.session_state:
+            st.markdown(st.session_state[key].partition("===PRACTICE===")[2])
+        else:
+            st.write("First press the button in the Solved examples tab.")

@@ -1,270 +1,199 @@
-"""2K26 Multivariable Calculus: class material and practice app (Streamlit + Groq)."""
-import hashlib
+import html
 import os
 import random
 import re
-from pathlib import Path
 
 import streamlit as st
-from groq import Groq, RateLimitError
+import sympy as sp
+from groq import Groq
 
-st.set_page_config(page_title="2K26 Multivariable Calculus", page_icon="📐")
+MODEL = "openai/gpt-oss-120b"
+REFUSAL = "My dear Candidate this subject does not belong to you in this semester"
+x, y = sp.symbols("x y")
+
+st.set_page_config(page_title="Multivariable Calculus 2K26", page_icon="📐", layout="centered")
+
+# ---------- Look and feel ----------
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700&family=Source+Sans+3:wght@400;600&display=swap');
+.stApp {background:#F3F6FB; color:#17213A; font-family:'Source Sans 3',sans-serif;}
+h1,h2,h3 {font-family:'Bricolage Grotesque',sans-serif; color:#1F2A63;}
+.hero {border-radius:18px; padding:34px 28px; margin-bottom:18px;
+  background:repeating-radial-gradient(ellipse at 88% 30%, transparent 0 22px, rgba(255,255,255,.16) 23px 25px), #1F2A63;}
+.hero h1 {color:#fff; margin:0; font-size:2.1rem;}
+.hero p {color:#DCE3FF; margin:8px 0 0;}
+.greet {background:#FFF1C7; border-left:8px solid #E8A600; border-radius:10px; padding:16px 20px; font-size:1.15rem;}
+.stButton button, .stFormSubmitButton button {background:#0F766E; color:#fff; border:0; border-radius:10px; font-weight:600;}
+.stButton button:hover, .stFormSubmitButton button:hover {background:#115E59; color:#fff;}
+[data-testid="stExpander"] {background:#fff; border-radius:12px;}
+</style>
+<div class="hero"><h1>Multivariable Calculus</h1>
+<p>Simple definitions, solved examples and practice for batch 2K26</p></div>
+""", unsafe_allow_html=True)
+
+# ---------- Definitions in easy language ----------
+TOPICS = {
+"Single variable calculus": (
+ "Calculus of a function that depends on **one** input, $y=f(x)$.",
+ "You change one thing and watch one result. The *derivative* tells how fast the result changes; the *integral* adds up small pieces.",
+ "Distance travelled depends on time: $s=f(t)$. Its rate of change is speed."),
+"Multivariable calculus": (
+ "Calculus of a function that depends on **two or more** inputs, such as $z=f(x,y)$.",
+ "Real quantities usually depend on several things at once. We study how the result changes when those inputs change.",
+ "The area of a rectangle $A=lw$ depends on both length and width."),
+"Domain and range": (
+ "**Domain** is the set of allowed inputs. **Range** is the set of outputs you actually get.",
+ "Avoid dividing by zero, square roots of negative numbers and logarithms of zero or negative numbers.",
+ r"For $f(x,y)=\sqrt{9-x^2-y^2}$ the domain is $x^2+y^2\le 9$ and the range is $0\le z\le 3$."),
+"Level curves": (
+ "A level curve is the set of points $(x,y)$ where $f(x,y)=k$, a constant.",
+ "Cut the surface by a flat horizontal plane at height $k$, then look from above. Contour lines on a map work this way.",
+ "For $f=x^2+y^2$, the curve $f=4$ is a circle of radius 2."),
+"Level surfaces": (
+ "A level surface is the set of points $(x,y,z)$ where $f(x,y,z)=k$.",
+ "With three inputs we cannot draw the graph, so we draw the surfaces on which the value stays the same.",
+ "For $f=x^2+y^2+z^2$, the surface $f=9$ is a sphere of radius 3."),
+"Limits": (
+ "The limit is the value $f(x,y)$ approaches as $(x,y)$ gets close to $(a,b)$.",
+ "In two dimensions you can approach a point along many paths. All paths must give the same value. If two paths differ, the limit does not exist.",
+ r"$\lim_{(x,y)\to(1,2)}(x+3y)=7$."),
+"Continuity": (
+ "$f$ is continuous at $(a,b)$ if $f(a,b)$ exists, the limit exists, and both are equal.",
+ "In simple words, the surface has no hole, jump or break at that point.",
+ "Every polynomial, such as $x^2+xy+y^2$, is continuous everywhere."),
+"Partial differentiation": (
+ "A partial derivative is the rate of change of $f$ with respect to **one** variable while the others are held **constant**.",
+ r"To find $\partial f/\partial x$ (also written $f_x$), treat $y$ as a number. To find $f_y$, treat $x$ as a number. All the usual rules (power, product, quotient, chain) still apply. Geometrically, $f_x$ is the slope of the surface in the $x$ direction.",
+ r"For $f=x^2y$: $f_x=2xy$ and $f_y=x^2$."),
+"Higher order partial differentiation": (
+ "Differentiating a partial derivative again gives a higher order partial derivative.",
+ r"$f_{xx}$ means differentiate twice in $x$, $f_{yy}$ twice in $y$. $f_{xy}$ means first $x$, then $y$; $f_{yx}$ means first $y$, then $x$. When these mixed derivatives are continuous, $f_{xy}=f_{yx}$ (Clairaut's theorem).",
+ r"For $f=x^2y^3$: $f_{xx}=2y^3$, $f_{yy}=6x^2y$, $f_{xy}=f_{yx}=6xy^2$."),
+}
 
 
-def read_secret(name, default=""):
-    """Read a value from .streamlit/secrets.toml or from an environment variable."""
+# ---------- Questions built from the roll number, answers computed exactly ----------
+def make_questions(seed):
+    r = random.Random(seed)
+    a, b = r.sample(range(2, 8), 2)
+    n, m = r.randint(2, 4), r.randint(2, 4)
+    bank = [
+        (a*x**n*y**m + b*x, "power rule"), (x**n + a*x*y + y**m, "sum and power rules"),
+        (sp.sin(a*x + b*y), "chain rule"), (sp.cos(a*x*y), "chain rule"),
+        (sp.exp(a*x + b*y), "chain rule"), (sp.exp(x*y) + a*x**n, "chain and power rules"),
+        (sp.log(x**2 + a*y**2), "chain rule"), (x*sp.sin(b*y), "constant multiple and chain rules"),
+        (y**m*sp.cos(a*x), "constant multiple and chain rules"), (x*sp.exp(a*y), "constant multiple and chain rules"),
+        (x*y*sp.exp(x), "product rule"), (sp.sqrt(a*x**2 + b*y**2), "chain rule"),
+        (x/(y + a), "quotient rule"), ((a*x + b*y)**n, "chain rule"),
+        (x**n*sp.sin(y) + y**m*sp.cos(x), "sum rule"), (x*sp.log(a*y), "constant multiple rule"),
+        (sp.atan(y/x), "chain rule"), ((x + a*y)/(x - b*y), "quotient rule"),
+        (sp.sin(a*x)*sp.cos(b*y), "chain rule"), (a*x**n - b*x*y**m + a*b, "power rule"),
+    ]
+    r.shuffle(bank)
+    return bank[:10], bank[10:]
+
+
+def tex(e):
+    return sp.latex(sp.simplify(e))
+
+
+def solve_first(f, rule):
+    for v, other in ((x, y), (y, x)):
+        st.markdown(f"Differentiate with respect to ${v}$, keeping ${other}$ constant (use the {rule}).")
+        st.latex(rf"f_{v}=\frac{{\partial}}{{\partial {v}}}\left({sp.latex(f)}\right)={tex(sp.diff(f, v))}")
+
+
+def solve_second(f, rule):
+    fx, fy = sp.diff(f, x), sp.diff(f, y)
+    st.markdown(f"**Step 1:** first derivatives (use the {rule}).")
+    st.latex(rf"f_x={tex(fx)}")
+    st.latex(rf"f_y={tex(fy)}")
+    st.markdown("**Step 2:** differentiate these again.")
+    for name, d in (("xx", sp.diff(fx, x)), ("yy", sp.diff(fy, y)),
+                    ("xy", sp.diff(fx, y)), ("yx", sp.diff(fy, x))):
+        st.latex(rf"f_{{{name}}}={tex(d)}")
+    st.success("Check: the two mixed derivatives are equal.")
+
+
+# ---------- Groq (earlier topics) ----------
+def get_key():
     try:
-        return st.secrets[name]
+        return st.secrets["GROQ_API_KEY"]
     except Exception:
-        return os.getenv(name, default)
+        return os.getenv("GROQ_API_KEY")
 
 
-# ---------- SETTINGS ----------
-GROQ_API_KEY = read_secret("GROQ_API_KEY")
-MODEL = read_secret("GROQ_MODEL", "openai/gpt-oss-120b")
-CLASS_CODE = "2K26"
-SHOW_ANSWERS = True  # set to False to hide answers from students
-CACHE_DIR = Path("generated_sets")
-REFUSAL = "Dear, I have nothing for you because you don't belong to this class."
-
-# ---------- SYLLABUS: after each class, add one new block at the end ----------
-SYLLABUS = [
-    {
-        "topic": "Single variable and multivariable calculus",
-        "notes": r"""
-**Single variable calculus** studies functions with one input, $y=f(x)$.
-Examples: $y=x^2$, $y=2x+3$.
-
-**Multivariable calculus** studies functions with two or more inputs, such as
-$z=f(x,y)$ or $w=f(x,y,z)$.
-Examples: area of a rectangle $A(l,w)=lw$, volume of a box $V(l,w,h)=lwh$.
-""",
-    },
-    {
-        "topic": "Domain and range",
-        "notes": r"""
-**Domain:** all inputs for which the function is defined.
-**Range:** all outputs the function can produce.
-
-1. $f(x,y)=x+y$: domain is all $(x,y)$; range is all real numbers.
-2. $f(x,y)=x^2+y^2$: domain is all $(x,y)$; range is $z\ge 0$.
-3. $f(x,y)=\sqrt{x-y}$: domain is $x\ge y$; range is $z\ge 0$.
-""",
-    },
-    {
-        "topic": "Level curves",
-        "notes": r"""
-A **level curve** of $f(x,y)$ is the set of points where $f(x,y)=k$ (a constant).
-
-1. $f=x+y$: the level curves $x+y=k$ are parallel lines.
-2. $f=x^2+y^2$: for $k>0$, $x^2+y^2=k$ is a circle of radius $\sqrt{k}$.
-""",
-    },
-    {
-        "topic": "Level surfaces",
-        "notes": r"""
-A **level surface** of $f(x,y,z)$ is the set of points where $f(x,y,z)=k$.
-
-1. $f=x+y+z$: the level surfaces are parallel planes.
-2. $f=x^2+y^2+z^2$: for $k>0$, they are spheres of radius $\sqrt{k}$.
-""",
-    },
-    {
-        "topic": "Limits",
-        "notes": r"""
-The **limit** is the value $f(x,y)$ approaches as $(x,y)$ gets close to $(a,b)$,
-along **every** path.
-
-1. $\lim_{(x,y)\to(1,2)}(x+y)=3$
-2. $\lim_{(x,y)\to(2,3)}xy=6$
-3. $\lim_{(x,y)\to(1,1)}\dfrac{x^2-y^2}{x-y}=\lim(x+y)=2$
-""",
-    },
-    {
-        "topic": "Continuity",
-        "notes": r"""
-$f(x,y)$ is **continuous** at $(a,b)$ if:
-1. $f(a,b)$ is defined,
-2. the limit at $(a,b)$ exists,
-3. the limit equals $f(a,b)$.
-
-Example: $f=x^2+y^2$ is continuous everywhere.
-Example: $f=\dfrac{1}{x-y}$ is not continuous on the line $x=y$.
-""",
-    },
-]
+def ask_groq(topic, roll):
+    prompt = (f"Topic: {topic} (multivariable calculus, undergraduate). Give 5 simple solved examples "
+              f"with every step explained in easy English, then 10 simple practice problems without answers. "
+              f"Make the numbers and functions unique to student {roll}. Use $...$ for all mathematics.")
+    res = Groq(api_key=get_key()).chat.completions.create(
+        model=MODEL, messages=[{"role": "user", "content": prompt}],
+        reasoning_effort="low", max_completion_tokens=6000)
+    return res.choices[0].message.content
 
 
-def clean(text):
-    """Lower case and remove extra spaces."""
-    return " ".join(text.lower().split())
-
-
-def is_our_class(text):
-    code = CLASS_CODE.lower()
-    return clean(text) in (code, f"{code} multivariable calculus")
-
-
-def build_prompt(name):
-    """The name decides the numbers and style, so each student gets a different set."""
-    seed = int(hashlib.sha256(clean(name).encode()).hexdigest()[:8], 16)
-    rng = random.Random(seed)
-    numbers = rng.sample(range(2, 16), 6)
-    order = rng.sample(["linear", "quadratic", "square root", "rational", "product"], 5)
-    topics = "; ".join(block["topic"] for block in SYLLABUS)
-    prompt = rf"""Write practice material for a beginner multivariable calculus class.
-Topics covered so far (use ONLY these): {topics}.
-Keep everything simple: small integers, one or two steps, no epsilon-delta,
-no derivatives, no integrals, no polar coordinates.
-To make this set unique, build functions from these numbers: {numbers},
-and prefer these function types in this order: {", ".join(order)}.
-
-Formatting rules (very important):
-- Write EVERY mathematical expression in LaTeX. Use $...$ inside a sentence.
-- Put each main function or limit on its own line, with a blank line before
-  and after, written as $$...$$.
-- Never use \( \), \[ \], code blocks, backticks, tables or plain-text maths
-  such as x^2 or sqrt(x).
-- Leave a blank line between steps.
-
-Solve every example step by step in very easy English, one small idea per step.
-Say why each step is done and check every calculation.
-
-Use exactly this layout:
-
-### Example 1: <topic>
-**Question:** <question>
-
-**Step 1:** <explanation and formula>
-
-**Step 2:** <explanation and formula>
-
-**Step 3:** <explanation and formula>
-
-**Final answer:** <answer>
-
-(exactly 6 examples, covering the topics, each with 2 to 4 steps)
-
-===PROBLEMS===
-### Problem 1
-<one clear instruction, for example: Find the limit.>
-
-$$<the function or limit>$$
-
-(exactly 10 problems, at least 4 of them on limits, no solutions)
-
-===ANSWERS===
-1. <short answer in LaTeX>
-(10 answers, one per line)"""
-    return prompt, seed % 1_000_000
-
-
-def fix_math(text):
-    """Turn every formula style the AI may use into one Streamlit can display."""
-    # remove code fences and backticks, which show formulas as plain code
-    text = re.sub(r"```[a-zA-Z]*", "", text).replace("`", "")
-    # \[ ... \]  becomes a centred formula on its own line
-    text = re.sub(r"(?<!\\)\\\[(.+?)\\\]",
-                  lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n", text, flags=re.S)
-    # \( ... \)  becomes an inline formula
-    text = re.sub(r"\\\((.+?)\\\)",
-                  lambda m: f"${m.group(1).strip()}$", text, flags=re.S)
-    return text
-
-
-def split_sections(text):
-    """Return (examples, problems, answers), or None if the reply is incomplete."""
-    text = fix_math(text)
-    parts = re.split(r"===\s*(?:PROBLEMS|ANSWERS)\s*===", text)
-    if len(parts) != 3:
-        return None
-    examples, problems, answers = (p.strip() for p in parts)
-    if len(re.findall(r"^### Example", examples, re.M)) < 5:
-        return None
-    if len(re.findall(r"^### Problem", problems, re.M)) != 10:
-        return None
-    return examples, problems, answers
-
-
-def get_practice_set(name):
-    """Load this student's saved set, or generate a new one with Groq."""
-    prompt, seed = build_prompt(name)
-    key = hashlib.sha256(f"{clean(name)}|{prompt}".encode()).hexdigest()
-    path = CACHE_DIR / f"{key}.md"
-    if path.exists():
-        return split_sections(path.read_text(encoding="utf-8"))
-
-    client = Groq(api_key=GROQ_API_KEY)
-    reply = client.chat.completions.create(
-        model=MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.7,
-        seed=seed,
-        max_completion_tokens=6000,
-        reasoning_effort="low",
-    )
-    text = reply.choices[0].message.content or ""
-    sections = split_sections(text)
-    if sections:
-        CACHE_DIR.mkdir(exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    return sections
-
-
-# ---------- PAGE ----------
-st.title("📐 Multivariable Calculus")
-st.write("Class material, examples and practice problems for batch 2K26.")
-
+# ---------- Login ----------
 with st.form("login"):
-    name = st.text_input("Your name")
-    class_text = st.text_input("Your class", placeholder="Year and subject")
-    if st.form_submit_button("Show my material"):
-        st.session_state.student = (name.strip(), class_text)
+    name = st.text_input("Your name (optional)")
+    roll_in = st.text_input("Roll number", placeholder="2K26-ITUK-1 or 2K26-SEUK-1")
+    if st.form_submit_button("Enter class"):
+        st.session_state.entry = (name.strip(), roll_in.strip().upper())
 
-if "student" not in st.session_state:
+if "entry" not in st.session_state:
     st.stop()
 
-name, class_text = st.session_state.student
-if not name or not class_text.strip():
-    st.warning("Please enter both your name and your class.")
-    st.stop()
-if not is_our_class(class_text):
+name, roll = st.session_state.entry
+if not re.fullmatch(r"2K26-(ITUK|SEUK)-[0-9]+", roll):
     st.error(REFUSAL)
     st.stop()
 
-st.success(f"Welcome, {name}!")
-material_tab, examples_tab, practice_tab = st.tabs(
-    ["Class material", "Your examples", "Your practice problems"]
-)
+who = html.escape(name or roll)
+st.markdown(f'<div class="greet">👋 Welcome, <b>{who}</b> ({roll}). '
+            'I am glad to see you. Let us learn one step at a time.</div>', unsafe_allow_html=True)
 
-with material_tab:
-    for block in SYLLABUS:
-        with st.expander(block["topic"]):
-            st.markdown(block["notes"])
+# ---------- Lesson ----------
+topic = st.selectbox("Choose a topic", list(TOPICS))
+definition, explanation, example = TOPICS[topic]
+learn, solved, practice = st.tabs(["Definition", "Solved examples", "Practice"])
 
-if not GROQ_API_KEY:
-    st.error("GROQ_API_KEY is missing. Please tell your teacher.")
-    st.stop()
+with learn:
+    st.subheader(topic)
+    st.info(definition)
+    st.markdown(f"**What it means**\n\n{explanation}")
+    st.markdown(f"**Example**\n\n{example}")
 
-sections = None
-try:
-    with st.spinner("Preparing your personal set..."):
-        sections = get_practice_set(name)
-except RateLimitError:
-    st.warning("Too many requests right now. Wait a minute, then press the button again.")
-except Exception as error:
-    st.error(f"Could not create your set: {error}")
-
-if sections:
-    examples, problems, answers = sections
-    with examples_tab:
-        st.markdown(examples)
-    with practice_tab:
-        st.markdown(problems)
-        if SHOW_ANSWERS:
-            with st.expander("Check your answers (try the problems first)"):
-                st.markdown(answers)
+if topic in ("Partial differentiation", "Higher order partial differentiation"):
+    first = topic == "Partial differentiation"
+    worked, tasks = make_questions(f"{roll}-{topic}")
+    solver = solve_first if first else solve_second
+    with solved:
+        for i, (f, rule) in enumerate(worked, 1):
+            with st.expander(f"Example {i}", expanded=i == 1):
+                st.latex(rf"f(x,y)={sp.latex(f)}")
+                solver(f, rule)
+    with practice:
+        st.write("Find $f_x$ and $f_y$." if first else "Find $f_{xx}$, $f_{yy}$, $f_{xy}$ and $f_{yx}$.")
+        for i, (f, rule) in enumerate(tasks, 1):
+            st.markdown(f"**Question {i}**")
+            st.latex(rf"f(x,y)={sp.latex(f)}")
+            with st.expander("Check your answer"):
+                solver(f, rule)
 else:
-    for tab in (examples_tab, practice_tab):
-        with tab:
-            st.info("Your set is not ready. Press 'Show my material' again.")
+    with solved:
+        key = f"{roll}|{topic}"
+        if st.button("Create my examples and practice problems"):
+            if not get_key():
+                st.error("Groq API key is missing. Add GROQ_API_KEY to .streamlit/secrets.toml.")
+            else:
+                try:
+                    with st.spinner("Preparing your questions..."):
+                        st.session_state[key] = ask_groq(topic, roll)
+                except Exception as err:
+                    st.error(f"Could not reach Groq. Please try again. Details: {err}")
+        if key in st.session_state:
+            st.markdown(st.session_state[key])
+            st.caption("These are AI generated. Confirm doubtful steps with your teacher.")
+    with practice:
+        st.write("Your 10 practice problems appear below the examples in the Solved examples tab.")
